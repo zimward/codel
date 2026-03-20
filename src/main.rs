@@ -40,12 +40,16 @@ impl LanguageServer for Backend {
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 completion_provider: Some(CompletionOptions {
                     trigger_characters: Some(vec![
+                        // trigger on all chars that might show a completed token
                         ".".to_string(),
                         ":".to_string(),
                         " ".to_string(),
                         "=".to_string(),
                         "(".to_string(),
                         "\"".to_string(),
+                        "{".to_string(),
+                        "[".to_string(),
+                        ",".to_string(),
                     ]),
                     ..Default::default()
                 }),
@@ -122,7 +126,7 @@ impl LanguageServer for Backend {
         let insert_text = Some(completion[..index].to_string());
         let mut item = CompletionItem {
             label,
-            detail:insert_text.clone(),
+            detail: insert_text.clone(),
             insert_text,
             preselect: Some(true),
             kind: Some(tower_lsp::lsp_types::CompletionItemKind::TEXT),
@@ -163,11 +167,12 @@ async fn extract_prefix_from_cache(
 
         if prefix_start < prefix_end && prefix_start < line_text.len() {
             let prefix_start = &line_text[..prefix_end.min(line_text.len())];
-            let file_line_prefix = concat_lines(&lines[..line]);
+            let file_line_prefix = concat_lines(&lines[line.saturating_sub(8)..line]);
             let prefix = file_line_prefix + prefix_start;
 
             let suffix_start = &line_text[prefix_end..line_text.len()];
-            let file_line_suffix = &concat_lines(&lines[lines.len().min(line + 1)..]);
+            let file_line_suffix =
+                &concat_lines(&lines[lines.len().min(line + 1)..lines.len().min(line + 9)]);
             let suffix = suffix_start.to_string() + file_line_suffix;
             return (prefix, suffix);
         }

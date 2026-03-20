@@ -47,8 +47,8 @@ pub async fn complete(
     let request = CompletionRequest {
         model: model.to_string(),
         prompt: prompt.to_string(),
-        max_tokens: Some(100),
-        temperature: Some(0.0),
+        max_tokens: Some(30),
+        temperature: Some(0.1),
         stop: None,
     };
 
