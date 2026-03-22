@@ -41,13 +41,14 @@ pub async fn complete(
     prompt: &str,
     api_key: Option<&str>,
     model: &str,
+    max_tokens: u32,
 ) -> Result<String> {
     let client = reqwest::Client::new();
     println!("prompt {prompt}");
     let request = CompletionRequest {
         model: model.to_string(),
         prompt: prompt.to_string(),
-        max_tokens: Some(30),
+        max_tokens: Some(max_tokens),
         temperature: Some(0.1),
         stop: None,
     };
@@ -79,7 +80,8 @@ pub async fn fim_prompt(
     url: &str,
     api_key: Option<&str>,
     model: &str,
+    max_tokens: u32,
 ) -> Result<String> {
     let prompt = format!("<|fim_prefix|>file://{filename}\n{pre}<|fim_suffix|>{suf}<fim_middle>");
-    complete(url, &prompt, api_key, model).await
+    complete(url, &prompt, api_key, model, max_tokens).await
 }

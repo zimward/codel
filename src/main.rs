@@ -1,5 +1,5 @@
 use anyhow::Result as AnyhowResult;
-use clap::Parser;
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -16,22 +16,88 @@ use crate::completion::fim_prompt;
 
 mod completion;
 
-#[derive(Parser, Debug)]
-struct Args {
-    #[arg(short, long, value_delimiter = ',')]
+fn default_tokens() -> Vec<String> {
+    vec![
+        ".".to_string(),
+        ":".to_string(),
+        " ".to_string(),
+        "=".to_string(),
+        "(".to_string(),
+        "\"".to_string(),
+        "{".to_string(),
+        "[".to_string(),
+        ",".to_string(),
+        "#".to_string(),
+        "&".to_string(),
+    ]
+}
+
+// llama.cpp default
+fn default_api() -> String {
+    "http://localhost:8080".to_string()
+}
+
+// the LLM will use the kv cache quite a lot since
+// most of the time we are just doing completions with simmilar prompts
+// negating most of the processing time
+const fn default_lines() -> usize {
+    30
+}
+
+// for now we just do single line completions anyways
+// so this is plenty
+const fn default_max_tokens() -> u32 {
+    30
+}
+
+fn qwen() -> String {
+    "qwen2.5-3b".to_string()
+}
+
+#[derive(Deserialize, Debug)]
+struct Config {
+    #[serde(default = "default_tokens")]
     tokens: Vec<String>,
+    #[serde(default = "default_api")]
+    api: String,
+    #[serde(default)]
+    api_token: Option<String>,
+    #[serde(default = "qwen")]
+    model: String,
+    #[serde(default = "default_lines")]
+    max_lines_context: usize,
+    #[serde(default = "default_max_tokens")]
+    max_tokens: u32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            tokens: default_tokens(),
+            api: default_api(),
+            api_token: None,
+            model: qwen(),
+            max_lines_context: default_lines(),
+            max_tokens: default_max_tokens(),
+        }
+    }
 }
 
 #[derive(Debug)]
 struct Backend {
     client: Client,
-    tokens: Vec<String>,
     documents: Arc<RwLock<HashMap<Url, String>>>,
+    config: Arc<RwLock<Config>>,
 }
 
 #[tower_lsp::async_trait]
 impl LanguageServer for Backend {
-    async fn initialize(&self, _: InitializeParams) -> Result<InitializeResult> {
+    async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
+        let options: Config =
+            serde_json::from_value(params.initialization_options.unwrap_or_default())
+                .unwrap_or_default();
+        *self.config.write().await = options;
+        let tokens = self.config.read().await.tokens.clone();
         Ok(InitializeResult {
             capabilities: ServerCapabilities {
                 text_document_sync: Some(TextDocumentSyncCapability::Kind(
@@ -39,18 +105,7 @@ impl LanguageServer for Backend {
                 )),
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 completion_provider: Some(CompletionOptions {
-                    trigger_characters: Some(vec![
-                        // trigger on all chars that might show a completed token
-                        ".".to_string(),
-                        ":".to_string(),
-                        " ".to_string(),
-                        "=".to_string(),
-                        "(".to_string(),
-                        "\"".to_string(),
-                        "{".to_string(),
-                        "[".to_string(),
-                        ",".to_string(),
-                    ]),
+                    trigger_characters: Some(tokens),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -92,32 +147,36 @@ impl LanguageServer for Backend {
             ctx.trigger_character.clone().unwrap_or_default()
         });
 
-        let (prefix, suffix) = extract_prefix_from_cache(
+        let config = self.config.read().await;
+        let (prefix, suffix) = extract_context_from_cache(
             self.documents.clone(),
             text_document_position,
             content.as_str(),
+            config.max_lines_context,
         )
         .await;
 
         if prefix.is_empty() {
             return Ok(None);
         }
-        //generate completion
         let completion = fim_prompt(
             text_document_position.text_document.uri.as_str(),
             &prefix,
             &suffix,
-            "http://localhost:8080",
-            None,
-            "qwen2.5-3b",
+            &config.api,
+            config.api_token.as_deref(),
+            &config.model,
+            config.max_tokens,
         )
         .await
         .ok();
+        drop(config);
+
         let Some(completion) = completion else {
             return Ok(None);
         };
         let index = completion.find('\n').unwrap_or(completion.len());
-        eprintln!("completion: {}", &completion[..index]);
+
         let label = if completion.len() < MAX_LEN {
             completion.clone()
         } else {
@@ -138,10 +197,11 @@ impl LanguageServer for Backend {
 }
 
 // this function extracts the prefix and suffix from the document based on the trigger character.
-async fn extract_prefix_from_cache(
+async fn extract_context_from_cache(
     documents: Arc<RwLock<HashMap<Url, String>>>,
     text_document_position: &TextDocumentPositionParams,
     trigger_char: &str,
+    max_context_len: usize,
 ) -> (String, String) {
     let position = text_document_position.position;
     let line = position.line as usize;
@@ -167,12 +227,20 @@ async fn extract_prefix_from_cache(
 
         if prefix_start < prefix_end && prefix_start < line_text.len() {
             let prefix_start = &line_text[..prefix_end.min(line_text.len())];
-            let file_line_prefix = concat_lines(&lines[line.saturating_sub(8)..line]);
+            let file_line_prefix =
+                concat_lines(&lines[line.saturating_sub(max_context_len / 2)..line]);
             let prefix = file_line_prefix + prefix_start;
+
+            let max_suff = if line >= max_context_len / 2 {
+                max_context_len / 2
+            } else {
+                max_context_len - line
+            };
+            eprintln!("max suffix: {max_suff}");
 
             let suffix_start = &line_text[prefix_end..line_text.len()];
             let file_line_suffix =
-                &concat_lines(&lines[lines.len().min(line + 1)..lines.len().min(line + 9)]);
+                &concat_lines(&lines[lines.len().min(line + 1)..lines.len().min(line + max_suff)]);
             let suffix = suffix_start.to_string() + file_line_suffix;
             return (prefix, suffix);
         }
@@ -193,17 +261,16 @@ fn concat_lines(lines: &[&str]) -> String {
 
 #[tokio::main]
 async fn main() -> AnyhowResult<()> {
-    let args = Args::parse();
-
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
 
     let documents: Arc<RwLock<HashMap<Url, String>>> = Arc::new(RwLock::new(HashMap::new()));
+    let config: Arc<RwLock<Config>> = Arc::new(RwLock::new(Config::default()));
 
     let (service, socket) = LspService::new(|client| Backend {
         client,
-        tokens: args.tokens,
         documents: documents.clone(),
+        config: config.clone(),
     });
     Server::new(stdin, stdout, socket).serve(service).await;
 
