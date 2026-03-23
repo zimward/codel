@@ -5,10 +5,11 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::{
-    CompletionItem, CompletionOptions, CompletionParams, CompletionResponse,
+    CompletionItem, CompletionOptions, CompletionParams, CompletionResponse, CompletionTextEdit,
     DidChangeTextDocumentParams, DidOpenTextDocumentParams, HoverProviderCapability,
-    InitializeParams, InitializeResult, InitializedParams, MessageType, ServerCapabilities,
-    TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind, Url,
+    InitializeParams, InitializeResult, InitializedParams, MessageType, Position, Range,
+    ServerCapabilities, TextDocumentPositionParams, TextDocumentSyncCapability,
+    TextDocumentSyncKind, TextEdit, Url,
 };
 use tower_lsp::{Client, LanguageServer, LspService, Server};
 
@@ -29,6 +30,8 @@ fn default_tokens() -> Vec<String> {
         ",".to_string(),
         "#".to_string(),
         "&".to_string(),
+        ">".to_string(),
+        "-".to_string(),
     ]
 }
 
@@ -182,17 +185,45 @@ impl LanguageServer for Backend {
         } else {
             completion[..MAX_LEN].to_string()
         };
-        let insert_text = Some(completion[..index].to_string());
-        let mut item = CompletionItem {
-            label,
-            detail: insert_text.clone(),
-            insert_text,
-            preselect: Some(true),
-            kind: Some(tower_lsp::lsp_types::CompletionItemKind::TEXT),
-            ..Default::default()
+        let insert_text = completion[..index].to_string();
+        let mut item = {
+            //if index is 0 the edit becomes a pure insert
+            let index = check_end(&completion[..index], &suffix);
+            CompletionItem {
+                label,
+                detail: Some(insert_text.clone()),
+                text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                    new_text: insert_text,
+                    range: Range {
+                        start: Position {
+                            line: text_document_position.position.line,
+                            character: text_document_position.position.character,
+                        },
+                        end: Position {
+                            line: text_document_position.position.line,
+                            character: text_document_position.position.character + index,
+                        },
+                    },
+                })),
+                preselect: Some(true),
+                kind: Some(tower_lsp::lsp_types::CompletionItemKind::TEXT),
+                ..Default::default()
+            }
         };
         item.preselect = Some(true);
         Ok(Some(CompletionResponse::Array(vec![item])))
+    }
+}
+
+//trivial implementation to see if the end of the line should be cleared or not
+// later syntax aware post processing should be added
+#[allow(clippy::cast_possible_truncation)]
+fn check_end(completion: &str, suffix: &str) -> u32 {
+    let index = suffix.find('\n').unwrap_or(suffix.len());
+    if completion.ends_with(&suffix[..index]) {
+        index as u32
+    } else {
+        0
     }
 }
 
