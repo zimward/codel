@@ -7,8 +7,8 @@ use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::{
     CompletionItem, CompletionOptions, CompletionParams, CompletionResponse, CompletionTextEdit,
     DidChangeTextDocumentParams, DidOpenTextDocumentParams, HoverProviderCapability,
-    InitializeParams, InitializeResult, InitializedParams, MessageType, Position, Range,
-    ServerCapabilities, TextDocumentPositionParams, TextDocumentSyncCapability,
+    InitializeParams, InitializeResult, InitializedParams, InsertTextMode, MessageType, Position,
+    Range, ServerCapabilities, TextDocumentPositionParams, TextDocumentSyncCapability,
     TextDocumentSyncKind, TextEdit, Url,
 };
 use tower_lsp::{Client, LanguageServer, LspService, Server};
@@ -32,6 +32,7 @@ fn default_tokens() -> Vec<String> {
         "&".to_string(),
         ">".to_string(),
         "-".to_string(),
+        "\n".to_string(),
     ]
 }
 
@@ -143,7 +144,7 @@ impl LanguageServer for Backend {
     }
 
     async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
-        const MAX_LEN: usize = 15;
+        const MAX_LEN: usize = 30;
         let text_document_position = &params.text_document_position;
 
         let content = params.context.as_ref().map_or_else(String::new, |ctx| {
@@ -179,16 +180,29 @@ impl LanguageServer for Backend {
             return Ok(None);
         };
         let index = completion.find('\n').unwrap_or(completion.len());
+        let offset = usize::from(index != completion.len());
 
-        let label = if completion.len() < MAX_LEN {
-            completion.clone()
+        // if the completion is just whitespace or is very short, if so return the next line too
+        let index = if completion[..index].trim().is_empty() || index < 5 {
+            //+1 to include the newline
+            completion[completion.len().min(index + 1)..]
+                .find('\n')
+                .unwrap_or(completion.len())
         } else {
-            completion[..MAX_LEN].to_string()
+            index
         };
-        let insert_text = completion[..index].to_string();
+
+        let insert_text = completion[..(index + offset)].to_string();
+
+        let label = if insert_text.len() < MAX_LEN {
+            insert_text.clone()
+        } else {
+            insert_text[..MAX_LEN].to_string()
+        };
+
         let mut item = {
             //if index is 0 the edit becomes a pure insert
-            let index = check_end(&completion[..index], &suffix);
+            let index = check_end(&insert_text, &suffix);
             CompletionItem {
                 label,
                 detail: Some(insert_text.clone()),
@@ -200,11 +214,13 @@ impl LanguageServer for Backend {
                             character: text_document_position.position.character,
                         },
                         end: Position {
+                            #[allow(clippy::cast_possible_truncation)]
                             line: text_document_position.position.line,
                             character: text_document_position.position.character + index,
                         },
                     },
                 })),
+                insert_text_mode: Some(InsertTextMode::ADJUST_INDENTATION),
                 preselect: Some(true),
                 kind: Some(tower_lsp::lsp_types::CompletionItemKind::TEXT),
                 ..Default::default()
@@ -267,7 +283,6 @@ async fn extract_context_from_cache(
             } else {
                 max_context_len - line
             };
-            eprintln!("max suffix: {max_suff}");
 
             let suffix_start = &line_text[prefix_end..line_text.len()];
             let file_line_suffix =
