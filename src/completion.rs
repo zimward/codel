@@ -82,6 +82,6 @@ pub async fn fim_prompt(
     model: &str,
     max_tokens: u32,
 ) -> Result<String> {
-    let prompt = format!("<|fim_prefix|>file://{filename}\n{pre}<|fim_suffix|>{suf}<fim_middle>");
+    let prompt = format!("<|repo_name|>{filename}<|fim_prefix|>{pre}<|fim_suffix|>{suf}<fim_middle>");
     complete(url, &prompt, api_key, model, max_tokens).await
 }
